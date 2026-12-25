@@ -14,3 +14,15 @@ export const db = mysql.createPool({
   connectionLimit: 10,
   queueLimit: 0,
 });
+
+export const readOnlyDb = mysql.createPool({
+  host: process.env.DB_READONLY_HOST,
+  port: Number(process.env.DB_READONLY_PORT),
+  user: process.env.DB_READONLY_USER,
+  password: process.env.DB_READONLY_PASSWORD,
+  database: process.env.DB_READONLY_NAME,
+
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0,
+});
