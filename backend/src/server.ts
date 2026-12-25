@@ -110,6 +110,27 @@ app.get("/api/generate-sql", async (req, res) => {
   }
 });
 
+// Test SQL validator without executing SQL
+app.post("/api/test-validator", (req, res) => {
+  const { sql } = req.body;
+
+  if (typeof sql !== "string" || !sql.trim()) {
+    res.status(400).json({
+      success: false,
+      message: "Please provide SQL in the request body!",
+    });
+    return;
+  }
+
+  const validation = validateSQL(sql);
+
+  res.json({
+    success: true,
+    sql,
+    validation,
+  });
+});
+
 // Start server
 app.listen(PORT, () => {
   console.log(`Server is running on http://localhost:${PORT}`);
