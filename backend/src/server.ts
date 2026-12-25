@@ -4,6 +4,7 @@ import cors from "cors";
 import { db } from "./config/db";
 import { generateText } from "./services/gemini";
 import { generateSQL } from "./services/sqlGenerator";
+import { validateSQL } from "./validators/sqlValidator";
 
 const app = express();
 const PORT = 5000;
@@ -20,7 +21,9 @@ app.get("/", (req, res) => {
 // Test MySQL connection
 app.get("/api/health/db", async (req, res) => {
   try {
-    const [rows] = await db.query("SELECT DATABASE() AS databaseName");
+    const [rows] = await db.query(
+      "SELECT DATABASE() AS databaseName"
+    );
 
     res.json({
       success: true,
@@ -58,11 +61,12 @@ app.get("/api/test-gemini", async (req, res) => {
   }
 });
 
-// Generate SQL from natural language
+// Generate and validate SQL from natural language
 app.get("/api/generate-sql", async (req, res) => {
   try {
     const question = req.query.question;
 
+    // Check whether the user provided a question
     if (!question || typeof question !== "string") {
       res.status(400).json({
         success: false,
@@ -71,13 +75,31 @@ app.get("/api/generate-sql", async (req, res) => {
       return;
     }
 
+    // Generate SQL using Gemini
     const sql = await generateSQL(question);
 
+    // Validate the generated SQL
+    const validation = validateSQL(sql);
+
+    // Reject unsafe SQL
+    if (!validation.valid) {
+      res.status(400).json({
+        success: false,
+        question: question,
+        sql: sql,
+        message: validation.message,
+      });
+      return;
+    }
+
+    // Return validated SQL
     res.json({
       success: true,
       question: question,
       sql: sql,
+      message: validation.message,
     });
+
   } catch (error) {
     console.error("SQL generation error:", error);
 
