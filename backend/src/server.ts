@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import { db } from "./config/db";
 import { generateText } from "./services/gemini";
+import { generateSQL } from "./services/sqlGenerator";
 
 const app = express();
 const PORT = 5000;
@@ -53,6 +54,36 @@ app.get("/api/test-gemini", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Gemini API connection failed!",
+    });
+  }
+});
+
+// Generate SQL from natural language
+app.get("/api/generate-sql", async (req, res) => {
+  try {
+    const question = req.query.question;
+
+    if (!question || typeof question !== "string") {
+      res.status(400).json({
+        success: false,
+        message: "Please provide a question!",
+      });
+      return;
+    }
+
+    const sql = await generateSQL(question);
+
+    res.json({
+      success: true,
+      question: question,
+      sql: sql,
+    });
+  } catch (error) {
+    console.error("SQL generation error:", error);
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to generate SQL!",
     });
   }
 });
