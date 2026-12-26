@@ -12,6 +12,57 @@ const ALLOWED_TABLES = [
   "order_items",
 ];
 
+const ALLOWED_AGGREGATE_FUNCTIONS = new Set([
+  "COUNT",
+  "SUM",
+  "AVG",
+  "MIN",
+  "MAX",
+]);
+
+const ALLOWED_SCALAR_FUNCTIONS = new Set([
+  "ABS",
+  "ROUND",
+  "COALESCE",
+  "IFNULL",
+  "LOWER",
+  "UPPER",
+]);
+
+const ALLOWED_EXPRESSION_NODE_TYPES = new Set([
+  "backticks_quote_string",
+  "binary_expr",
+  "bool",
+  "boolean",
+  "bit_string",
+  "case",
+  "column_ref",
+  "date",
+  "datetime",
+  "default",
+  "double_quote_string",
+  "dual",
+  "else",
+  "expr_list",
+  "full_hex_string",
+  "hex_string",
+  "natural_string",
+  "null",
+  "number",
+  "origin",
+  "param",
+  "regex_string",
+  "select",
+  "single_quote_string",
+  "star",
+  "string",
+  "time",
+  "timestamp",
+  "unary_expr",
+  "var_string",
+  "when",
+]);
+
 interface ValidationState {
   approvedTableCount: number;
 }
@@ -181,6 +232,99 @@ function validateSelect(
   return null;
 }
 
+function validateFunctionNode(
+  node: Record<string, unknown>,
+  isAggregate: boolean,
+): string | null {
+  const allowedNodeKeys = new Set(["type", "name", "args", "over", "loc"]);
+
+  if (Object.keys(node).some((key) => !allowedNodeKeys.has(key))) {
+    return "Could not validate function structure!";
+  }
+
+  let functionName: string;
+
+  if (isAggregate) {
+    const windowError = validateNoWindowClause(node);
+
+    if (windowError) {
+      return windowError;
+    }
+
+    if (typeof node.name !== "string") {
+      return "Could not validate aggregate function name!";
+    }
+
+    functionName = node.name.toUpperCase();
+
+    if (!isRecord(node.args) || !Object.prototype.hasOwnProperty.call(node.args, "expr")) {
+      return "Could not validate aggregate function arguments!";
+    }
+
+    if (!ALLOWED_AGGREGATE_FUNCTIONS.has(functionName)) {
+      return `Aggregate function '${functionName}' is not allowed!`;
+    }
+
+    return null;
+  }
+
+  const windowError = validateNoWindowClause(node);
+
+  if (windowError) {
+    return windowError;
+  }
+
+  if (
+    !isRecord(node.name) ||
+    Object.keys(node.name).length !== 1 ||
+    !Object.prototype.hasOwnProperty.call(node.name, "name") ||
+    !Array.isArray(node.name.name) ||
+    node.name.name.length !== 1
+  ) {
+    return "Qualified or malformed function names are not allowed!";
+  }
+
+  const namePart = node.name.name[0];
+
+  if (
+    !isRecord(namePart) ||
+    namePart.type !== "default" ||
+    typeof namePart.value !== "string"
+  ) {
+    return "Could not validate function name!";
+  }
+
+  functionName = namePart.value.toUpperCase();
+
+  if (
+    !isRecord(node.args) ||
+    node.args.type !== "expr_list" ||
+    !Array.isArray(node.args.value)
+  ) {
+    return "Could not validate function arguments!";
+  }
+
+  if (!ALLOWED_SCALAR_FUNCTIONS.has(functionName) && functionName !== "NOT") {
+    return `Function '${functionName}' is not allowed!`;
+  }
+
+  if (functionName === "NOT" && node.args.value.length !== 1) {
+    return "Could not validate NOT expression!";
+  }
+
+  return null;
+}
+
+function validateNoWindowClause(node: Record<string, unknown>): string | null {
+  if (!Object.prototype.hasOwnProperty.call(node, "over")) {
+    return "Could not validate function window clause!";
+  }
+
+  return node.over === null
+    ? null
+    : "Windowed functions are not allowed!";
+}
+
 function validateNestedSelects(
   value: unknown,
   visibleCteNames: ReadonlySet<string>,
@@ -208,6 +352,22 @@ function validateNestedSelects(
 
   if (value.type === "assign") {
     return "Variable assignments are not allowed!";
+  }
+
+  if (value.type === "function" || value.type === "aggr_func") {
+    const functionError = validateFunctionNode(
+      value,
+      value.type === "aggr_func",
+    );
+
+    if (functionError) {
+      return functionError;
+    }
+  } else if (
+    typeof value.type === "string" &&
+    !ALLOWED_EXPRESSION_NODE_TYPES.has(value.type)
+  ) {
+    return `SQL expression type '${value.type}' is not allowed!`;
   }
 
   if (isSelectAst(value)) {
