@@ -32,11 +32,64 @@ function getCteName(cte: With): string | null {
     : null;
 }
 
+function validateSelectSafetyClauses(select: Select): string | null {
+  if (!isRecord(select)) {
+    return "Could not validate SELECT clauses!";
+  }
+
+  const withClause = select["with"];
+
+  if (withClause !== null && !Array.isArray(withClause)) {
+    return "Could not validate the SELECT CTE clause!";
+  }
+
+  const options = select["options"];
+
+  if (
+    options !== null &&
+    (!Array.isArray(options) || options.length > 0)
+  ) {
+    return "Unapproved SELECT options are not allowed!";
+  }
+
+  const into = select["into"];
+
+  if (!isRecord(into) || !Object.prototype.hasOwnProperty.call(into, "position")) {
+    return "Could not validate the SELECT INTO clause!";
+  }
+
+  if (into.position !== null || Object.keys(into).length !== 1) {
+    return "SELECT INTO clauses are not allowed!";
+  }
+
+  const lockingRead = select["locking_read"];
+
+  if (lockingRead === null) {
+    return null;
+  }
+
+  if (typeof lockingRead !== "string") {
+    return "Could not validate the SELECT locking clause!";
+  }
+
+  if (lockingRead.length > 0) {
+    return "SELECT locking clauses are not allowed!";
+  }
+
+  return null;
+}
+
 function validateSelect(
   select: Select,
   inheritedCteNames: ReadonlySet<string>,
   state: ValidationState,
 ): string | null {
+  const safetyError = validateSelectSafetyClauses(select);
+
+  if (safetyError) {
+    return safetyError;
+  }
+
   const visibleCteNames = new Set(inheritedCteNames);
 
   for (const cte of select.with ?? []) {
@@ -147,6 +200,14 @@ function validateNestedSelects(
 
   if (!isRecord(value)) {
     return null;
+  }
+
+  if (value.type === "var") {
+    return "User and system variables are not allowed!";
+  }
+
+  if (value.type === "assign") {
+    return "Variable assignments are not allowed!";
   }
 
   if (isSelectAst(value)) {
