@@ -389,11 +389,136 @@ function validateNestedSelects(
   return null;
 }
 
+function isMySqlDashCommentFollower(character: string | undefined): boolean {
+  if (character === undefined) {
+    return false;
+  }
+
+  const code = character.charCodeAt(0);
+
+  return code <= 0x20 || code === 0x7f;
+}
+
+function scanSqlComments(sql: string): string | null {
+  let index = 0;
+  let quote: "'" | "\"" | "`" | null = null;
+
+  while (index < sql.length) {
+    const character = sql[index];
+
+    if (quote !== null) {
+      if (character === "\\") {
+        let backslashCount = 1;
+
+        while (sql[index + backslashCount] === "\\") {
+          backslashCount += 1;
+        }
+
+        if (
+          backslashCount % 2 === 1 &&
+          sql[index + backslashCount] === quote
+        ) {
+          return "Backslash-escaped quotes are not allowed because SQL mode may change their meaning!";
+        }
+
+        index += backslashCount;
+        continue;
+      }
+
+      if (character === quote) {
+        if (sql[index + 1] === quote) {
+          index += 2;
+          continue;
+        }
+
+        quote = null;
+      }
+
+      index += 1;
+      continue;
+    }
+
+    if (character === "'" || character === "\"" || character === "`") {
+      quote = character;
+      index += 1;
+      continue;
+    }
+
+    if (character === "/" && sql[index + 1] === "*") {
+      const commentMarker = sql[index + 2];
+
+      if (commentMarker === "!" || commentMarker === "+") {
+        return "Executable comments and optimizer hints are not allowed!";
+      }
+
+      if (
+        (commentMarker === "M" || commentMarker === "m") &&
+        sql[index + 3] === "!"
+      ) {
+        return "MariaDB executable comments are not allowed!";
+      }
+
+      let commentEnd = index + 2;
+
+      while (
+        commentEnd < sql.length &&
+        !(sql[commentEnd] === "*" && sql[commentEnd + 1] === "/")
+      ) {
+        commentEnd += 1;
+      }
+
+      if (commentEnd >= sql.length) {
+        return "Unterminated block comments are not allowed!";
+      }
+
+      index = commentEnd + 2;
+      continue;
+    }
+
+    if (character === "#") {
+      while (index < sql.length && sql[index] !== "\n" && sql[index] !== "\r") {
+        index += 1;
+      }
+
+      continue;
+    }
+
+    if (character === "-" && sql[index + 1] === "-") {
+      if (!isMySqlDashCommentFollower(sql[index + 2])) {
+        return "Ambiguous '--' syntax is not allowed!";
+      }
+
+      while (index < sql.length && sql[index] !== "\n" && sql[index] !== "\r") {
+        index += 1;
+      }
+
+      continue;
+    }
+
+    index += 1;
+  }
+
+  if (quote !== null) {
+    return "Unterminated quoted SQL content is not allowed!";
+  }
+
+  return null;
+}
+
 export function validateSQL(sql: string): {
   valid: boolean;
   message: string;
 } {
   try {
+    const commentError = scanSqlComments(sql);
+
+    if (commentError) {
+      return {
+        valid: false,
+        message: commentError,
+      };
+    }
+
     // Parse the SQL query
     const ast = parser.astify(sql, {
       database: "MySQL",
