@@ -3,6 +3,7 @@ import type { Select, With } from "node-sql-parser";
 
 const parser = new Parser();
 
+const MAX_SQL_QUERY_BYTES = 8192;
 const ALLOWED_DATABASE = "olist_db";
 
 // Tables our application is allowed to access
@@ -509,6 +510,13 @@ export function validateSQL(sql: string): {
   valid: boolean;
   message: string;
 } {
+  if (Buffer.byteLength(sql, "utf8") > MAX_SQL_QUERY_BYTES) {
+    return {
+      valid: false,
+      message: `SQL query exceeds the maximum length of ${MAX_SQL_QUERY_BYTES} UTF-8 bytes!`,
+    };
+  }
+
   try {
     const commentError = scanSqlComments(sql);
 
