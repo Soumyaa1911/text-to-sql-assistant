@@ -4,6 +4,11 @@ import type { Select, With } from "node-sql-parser";
 const parser = new Parser();
 
 const MAX_SQL_QUERY_BYTES = 8192;
+const MAX_JOINS_PER_SELECT_BRANCH = 4;
+const MAX_NESTED_SELECT_DEPTH = 3;
+const MAX_CTE_DEFINITIONS = 5;
+const MAX_CTE_NESTING_DEPTH = 3;
+const MAX_UNION_BRANCHES = 4;
 const ALLOWED_DATABASE = "olist_db";
 
 // Tables our application is allowed to access
@@ -68,6 +73,11 @@ interface ValidationState {
   approvedTableCount: number;
 }
 
+interface ComplexityState {
+  visitedSelects: WeakSet<object>;
+  cteDefinitionCount: number;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -82,6 +92,192 @@ function getCteName(cte: With): string | null {
   return typeof name === "string" && name.length > 0
     ? name.toLowerCase()
     : null;
+}
+
+function validateQueryComplexity(ast: Select): string | null {
+  const state: ComplexityState = {
+    visitedSelects: new WeakSet(),
+    cteDefinitionCount: 0,
+  };
+
+  return validateSelectComplexity(ast, 0, 0, state);
+}
+
+function validateSelectComplexity(
+  select: Select,
+  selectDepth: number,
+  cteDepth: number,
+  state: ComplexityState,
+): string | null {
+  let branch: unknown = select;
+  let unionBranchCount = 0;
+  const branches: Select[] = [];
+
+  while (branch !== null && branch !== undefined) {
+    if (!isSelectAst(branch)) {
+      return "Could not validate a SELECT branch!";
+    }
+
+    if (state.visitedSelects.has(branch)) {
+      break;
+    }
+
+    state.visitedSelects.add(branch);
+    branches.push(branch);
+    unionBranchCount += 1;
+
+    if (unionBranchCount > MAX_UNION_BRANCHES) {
+      return `UNION chains may contain at most ${MAX_UNION_BRANCHES} SELECT branches!`;
+    }
+
+    branch = branch._next;
+  }
+
+  for (const currentBranch of branches) {
+    if (selectDepth > MAX_NESTED_SELECT_DEPTH) {
+      return `Nested SELECT depth may not exceed ${MAX_NESTED_SELECT_DEPTH}!`;
+    }
+
+    const sources = Array.isArray(currentBranch.from)
+      ? currentBranch.from
+      : currentBranch.from === null
+        ? []
+        : [currentBranch.from];
+
+    let joinCount = 0;
+
+    for (const source of sources) {
+      if (!isRecord(source)) {
+        continue;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(source, "join")) {
+        joinCount += 1;
+      }
+    }
+
+    if (joinCount > MAX_JOINS_PER_SELECT_BRANCH) {
+      return `A SELECT branch may contain at most ${MAX_JOINS_PER_SELECT_BRANCH} JOINs!`;
+    }
+
+    const ctes = currentBranch.with;
+
+    if (ctes !== null && !Array.isArray(ctes)) {
+      return "Could not validate the SELECT CTE clause!";
+    }
+
+    if (Array.isArray(ctes)) {
+      for (const cte of ctes) {
+        state.cteDefinitionCount += 1;
+
+        if (state.cteDefinitionCount > MAX_CTE_DEFINITIONS) {
+          return `A query may define at most ${MAX_CTE_DEFINITIONS} CTEs!`;
+        }
+
+        if (!isRecord(cte) || !isRecord(cte.stmt) || !isSelectAst(cte.stmt.ast)) {
+          return "Could not validate a CTE query!";
+        }
+
+        const nestedCteDepth = cteDepth + 1;
+
+        if (nestedCteDepth > MAX_CTE_NESTING_DEPTH) {
+          return `CTE nesting depth may not exceed ${MAX_CTE_NESTING_DEPTH}!`;
+        }
+
+        const cteError = validateSelectComplexity(
+          cte.stmt.ast,
+          selectDepth,
+          nestedCteDepth,
+          state,
+        );
+
+        if (cteError) {
+          return cteError;
+        }
+      }
+    }
+
+    for (const [key, value] of Object.entries(currentBranch)) {
+      if (
+        key === "with" ||
+        key === "_next" ||
+        key === "tableList" ||
+        key === "columnList" ||
+        key === "loc"
+      ) {
+        continue;
+      }
+
+      const nestedError = validateNestedSelectComplexity(
+        value,
+        selectDepth,
+        cteDepth,
+        state,
+      );
+
+      if (nestedError) {
+        return nestedError;
+      }
+    }
+  }
+
+  return null;
+}
+
+function validateNestedSelectComplexity(
+  value: unknown,
+  parentSelectDepth: number,
+  cteDepth: number,
+  state: ComplexityState,
+): string | null {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const nestedError = validateNestedSelectComplexity(
+        item,
+        parentSelectDepth,
+        cteDepth,
+        state,
+      );
+
+      if (nestedError) {
+        return nestedError;
+      }
+    }
+
+    return null;
+  }
+
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  if (isSelectAst(value)) {
+    return validateSelectComplexity(
+      value,
+      parentSelectDepth + 1,
+      cteDepth,
+      state,
+    );
+  }
+
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "tableList" || key === "columnList" || key === "loc") {
+      continue;
+    }
+
+    const nestedError = validateNestedSelectComplexity(
+      child,
+      parentSelectDepth,
+      cteDepth,
+      state,
+    );
+
+    if (nestedError) {
+      return nestedError;
+    }
+  }
+
+  return null;
 }
 
 function validateSelectSafetyClauses(select: Select): string | null {
@@ -545,6 +741,15 @@ export function validateSQL(sql: string): {
       return {
         valid: false,
         message: "Only SELECT queries are allowed!",
+      };
+    }
+
+    const complexityError = validateQueryComplexity(ast);
+
+    if (complexityError) {
+      return {
+        valid: false,
+        message: complexityError,
       };
     }
 
