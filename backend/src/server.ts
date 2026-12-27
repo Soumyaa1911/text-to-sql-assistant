@@ -4,6 +4,7 @@ import cors from "cors";
 import { db } from "./config/db";
 import { generateText } from "./services/gemini";
 import { generateSQL } from "./services/sqlGenerator";
+import { executeSQL, SqlExecutionError } from "./services/sqlExecutor";
 import { validateSQL } from "./validators/sqlValidator";
 
 const app = express();
@@ -114,6 +115,59 @@ app.get("/api/generate-sql", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Failed to generate SQL!",
+    });
+  }
+});
+
+// Execute validated SQL using the read-only database pool
+app.post("/api/execute-sql", async (req, res) => {
+  const body = req.body;
+
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    typeof body.sql !== "string" ||
+    !body.sql.trim()
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Please provide a non-empty SQL string!",
+    });
+    return;
+  }
+
+  if (
+    body.limit !== undefined &&
+    (typeof body.limit !== "number" || !Number.isSafeInteger(body.limit))
+  ) {
+    res.status(400).json({
+      success: false,
+      message: "Result limit must be an integer between 1 and 500.",
+    });
+    return;
+  }
+
+  try {
+    const result = await executeSQL(body.sql, body.limit);
+
+    res.json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    if (error instanceof SqlExecutionError) {
+      res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+      return;
+    }
+
+    console.error("SQL execution failed.");
+    res.status(500).json({
+      success: false,
+      message: "Query execution failed.",
     });
   }
 });
