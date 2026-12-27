@@ -4,6 +4,12 @@ import { readFileSync } from "node:fs";
 
 dotenv.config();
 
+const queueLimit = Number(process.env.DB_QUEUE_LIMIT ?? 10);
+
+if (!Number.isInteger(queueLimit) || queueLimit < 1 || queueLimit > 100) {
+  throw new Error("DB_QUEUE_LIMIT must be an integer between 1 and 100.");
+}
+
 export const db = mysql.createPool({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT),
@@ -13,7 +19,7 @@ export const db = mysql.createPool({
 
   waitForConnections: true,
   connectionLimit: 10,
-  queueLimit: 0,
+  queueLimit,
 });
 
 const readOnlyCaCertPath = process.env.DB_READONLY_CA_CERT_PATH;
@@ -35,5 +41,5 @@ export const readOnlyDb = mysql.createPool({
 
   waitForConnections: true,
   connectionLimit: 10,
-  queueLimit: 0,
+  queueLimit,
 });

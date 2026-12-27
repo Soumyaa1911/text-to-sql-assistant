@@ -8,6 +8,7 @@ import { validateSQL } from "./validators/sqlValidator";
 
 const app = express();
 const PORT = 5000;
+const MAX_QUESTION_BYTES = 1000;
 
 // Middleware
 app.use(cors());
@@ -66,11 +67,18 @@ app.get("/api/generate-sql", async (req, res) => {
   try {
     const question = req.query.question;
 
-    // Check whether the user provided a question
-    if (!question || typeof question !== "string") {
+    if (typeof question !== "string" || !question.trim()) {
       res.status(400).json({
         success: false,
-        message: "Please provide a question!",
+        message: "Please provide a non-empty question as a single string!",
+      });
+      return;
+    }
+
+    if (Buffer.byteLength(question, "utf8") > MAX_QUESTION_BYTES) {
+      res.status(400).json({
+        success: false,
+        message: `Question exceeds the maximum length of ${MAX_QUESTION_BYTES} UTF-8 bytes!`,
       });
       return;
     }
